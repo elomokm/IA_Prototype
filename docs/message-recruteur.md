@@ -21,4 +21,4 @@ Bien cordialement
 
 ---
 
-*Lien repo : [a completer avec l'URL GitHub]*
+*Lien repo : https://github.com/elomokm/IA_Prototype*
