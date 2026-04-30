@@ -1,0 +1,158 @@
+{
+  "name": "TAKER — Alerte Vacance Locative",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "triggerAtHour": 9,
+              "field": "cronExpression",
+              "expression": "0 9 * * 1-5"
+            }
+          ]
+        }
+      },
+      "id": "cron-daily",
+      "name": "Verification quotidienne",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [220, 300]
+    },
+    {
+      "parameters": {
+        "url": "={{$env.API_BASE_URL}}/api/portfolio/occupancy",
+        "options": {}
+      },
+      "id": "fetch-occupancy",
+      "name": "Lecture taux occupation",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [440, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "const data = $input.all()[0].json;\nconst actifs = data.actifs || [];\nconst SEUIL_CRITIQUE = 85;\nconst SEUIL_WARNING = 90;\n\nconst alertes = actifs\n  .filter(a => a.tauxOccupation < SEUIL_WARNING)\n  .map(a => ({\n    nom: a.nom,\n    ville: a.ville,\n    taux: a.tauxOccupation,\n    niveau: a.tauxOccupation < SEUIL_CRITIQUE ? 'CRITIQUE' : 'WARNING',\n    type: a.tauxOccupation < SEUIL_CRITIQUE ? 'critique' : 'warning',\n    message: `${a.nom} (${a.ville}) : occupation a ${a.tauxOccupation}% — ${a.tauxOccupation < SEUIL_CRITIQUE ? 'SOUS SEUIL CRITIQUE' : 'Proche du seuil'}`\n  }))\n  .sort((a, b) => a.taux - b.taux);\n\nif (alertes.length === 0) {\n  return [];\n}\n\nreturn alertes.map(a => ({ json: a }));"
+      },
+      "id": "check-seuils",
+      "name": "Verification seuils",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [660, 300]
+    },
+    {
+      "parameters": {
+        "url": "={{$env.API_BASE_URL}}/api/alerts",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={ \"type\": \"{{ $json.type }}\", \"message\": \"{{ $json.message }}\" }",
+        "options": {}
+      },
+      "id": "post-alert-db",
+      "name": "Persister alerte en base",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [880, 450]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "condition-critique",
+              "leftValue": "={{ $json.niveau }}",
+              "rightValue": "CRITIQUE",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "if-critique",
+      "name": "Est critique ?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [880, 300]
+    },
+    {
+      "parameters": {
+        "channel": "#alertes-portfolio",
+        "text": "=:rotating_light: *ALERTE CRITIQUE — Vacance Locative*\n\n{{ $json.message }}\n\nAction requise immediatement.",
+        "otherOptions": {}
+      },
+      "id": "slack-critique",
+      "name": "Slack — Alerte critique",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [1100, 200]
+    },
+    {
+      "parameters": {
+        "fromEmail": "alertes@taker-intelligence.com",
+        "toEmail": "={{$env.MANAGER_EMAIL}}",
+        "subject": "=⚠️ TAKER Alerte : {{ $json.nom }} — Occupation {{ $json.taux }}%",
+        "text": "={{ $json.message }}\n\nConnectez-vous au dashboard pour plus de details : {{$env.DASHBOARD_URL}}"
+      },
+      "id": "email-critique",
+      "name": "Email — Alerte critique",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [1100, 350]
+    },
+    {
+      "parameters": {
+        "channel": "#portfolio-monitoring",
+        "text": "=:warning: *Avertissement — Vacance Locative*\n\n{{ $json.message }}",
+        "otherOptions": {}
+      },
+      "id": "slack-warning",
+      "name": "Slack — Warning",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [1100, 500]
+    }
+  ],
+  "connections": {
+    "Verification quotidienne": {
+      "main": [
+        [{ "node": "Lecture taux occupation", "type": "main", "index": 0 }]
+      ]
+    },
+    "Lecture taux occupation": {
+      "main": [
+        [{ "node": "Verification seuils", "type": "main", "index": 0 }]
+      ]
+    },
+    "Verification seuils": {
+      "main": [
+        [
+          { "node": "Est critique ?", "type": "main", "index": 0 },
+          { "node": "Persister alerte en base", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Est critique ?": {
+      "main": [
+        [
+          { "node": "Slack — Alerte critique", "type": "main", "index": 0 },
+          { "node": "Email — Alerte critique", "type": "main", "index": 0 }
+        ],
+        [
+          { "node": "Slack — Warning", "type": "main", "index": 0 }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

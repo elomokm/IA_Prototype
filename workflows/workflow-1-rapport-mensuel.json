@@ -1,0 +1,96 @@
+{
+  "name": "TAKER — Rapport Mensuel Automatique",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "triggerAtDay": 1,
+              "triggerAtHour": 8
+            }
+          ]
+        }
+      },
+      "id": "trigger-mensuel",
+      "name": "Trigger 1er du mois",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [220, 300]
+    },
+    {
+      "parameters": {
+        "url": "={{$env.API_BASE_URL}}/api/portfolio/monthly-data",
+        "options": {}
+      },
+      "id": "fetch-data",
+      "name": "Lecture donnees portefeuille",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [440, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "const data = $input.all()[0].json;\nconst actifs = data.actifs || [];\n\nconst totalLoyers = actifs.reduce((sum, a) => sum + a.loyerAnnuel, 0);\nconst totalBudget = actifs.reduce((sum, a) => sum + a.budget, 0);\nconst ecartGlobal = ((totalLoyers - totalBudget) / totalBudget * 100).toFixed(1);\nconst tauxOccMoyen = (actifs.reduce((sum, a) => sum + a.tauxOccupation, 0) / actifs.length).toFixed(1);\n\nconst actifsCritiques = actifs.filter(a => a.tauxOccupation < 85);\nconst actifsSousPerf = actifs.filter(a => a.loyerAnnuel < a.budget * 0.9);\n\nconst rapport = {\n  date: new Date().toLocaleDateString('fr-FR'),\n  totalLoyers,\n  totalBudget,\n  ecartGlobal,\n  tauxOccMoyen,\n  nbActifs: actifs.length,\n  actifsCritiques: actifsCritiques.map(a => a.nom),\n  actifsSousPerf: actifsSousPerf.map(a => a.nom),\n  resume: `Rapport mensuel — ${new Date().toLocaleDateString('fr-FR', { month: 'long', year: 'numeric' })}\\n` +\n    `Taux d'occupation moyen : ${tauxOccMoyen}%\\n` +\n    `Ecart budgetaire global : ${ecartGlobal}%\\n` +\n    `Actifs critiques : ${actifsCritiques.length}\\n` +\n    `Actifs en sous-performance : ${actifsSousPerf.length}`\n};\n\nreturn [{ json: rapport }];"
+      },
+      "id": "calcul-ecarts",
+      "name": "Calcul ecarts et KPIs",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [660, 300]
+    },
+    {
+      "parameters": {
+        "operation": "generateFromHtml",
+        "html": "=<html><body style='font-family:Arial;padding:20px'><h1 style='color:#4f46e5'>TAKER Intelligence — Rapport Mensuel</h1><p>Date : {{ $json.date }}</p><hr/><h2>KPIs du mois</h2><ul><li>Taux d'occupation moyen : {{ $json.tauxOccMoyen }}%</li><li>Loyers encaisses : {{ $json.totalLoyers.toLocaleString() }} EUR</li><li>Budget : {{ $json.totalBudget.toLocaleString() }} EUR</li><li>Ecart global : {{ $json.ecartGlobal }}%</li></ul><h2>Alertes</h2><p>Actifs critiques (occupation < 85%) : {{ $json.actifsCritiques.join(', ') || 'Aucun' }}</p><p>Actifs en sous-performance : {{ $json.actifsSousPerf.join(', ') || 'Aucun' }}</p></body></html>",
+        "fileName": "rapport-mensuel.pdf"
+      },
+      "id": "gen-pdf",
+      "name": "Generation PDF",
+      "type": "n8n-nodes-base.pdf",
+      "typeVersion": 1,
+      "position": [880, 300]
+    },
+    {
+      "parameters": {
+        "fromEmail": "reports@taker-intelligence.com",
+        "toEmail": "={{$env.MANAGER_EMAIL}}",
+        "subject": "=TAKER — Rapport Mensuel Portefeuille — {{ $json.date }}",
+        "text": "={{ $json.resume }}",
+        "options": {
+          "attachments": "rapport-mensuel.pdf"
+        }
+      },
+      "id": "send-email",
+      "name": "Envoi Email",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [1100, 300]
+    }
+  ],
+  "connections": {
+    "Trigger 1er du mois": {
+      "main": [
+        [{ "node": "Lecture donnees portefeuille", "type": "main", "index": 0 }]
+      ]
+    },
+    "Lecture donnees portefeuille": {
+      "main": [
+        [{ "node": "Calcul ecarts et KPIs", "type": "main", "index": 0 }]
+      ]
+    },
+    "Calcul ecarts et KPIs": {
+      "main": [
+        [{ "node": "Generation PDF", "type": "main", "index": 0 }]
+      ]
+    },
+    "Generation PDF": {
+      "main": [
+        [{ "node": "Envoi Email", "type": "main", "index": 0 }]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

@@ -1,0 +1,148 @@
+{
+  "name": "TAKER — Sync & Fiabilisation des Donnees",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "upload-data",
+        "options": {}
+      },
+      "id": "webhook-entry",
+      "name": "Reception donnees (Webhook)",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [220, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "const items = $input.all();\nconst results = [];\nconst errors = [];\n\nfor (const item of items) {\n  const d = item.json;\n  const row = { ...d };\n  \n  // Normalisation nom actif\n  if (row.nom) {\n    row.nom = row.nom.trim().replace(/\\s+/g, ' ');\n  }\n  \n  // Normalisation surface (string -> number)\n  if (typeof row.surface === 'string') {\n    row.surface = parseInt(row.surface.replace(/[^0-9]/g, ''), 10);\n  }\n  \n  // Normalisation taux occupation\n  if (row.tauxOccupation > 100) row.tauxOccupation = 100;\n  if (row.tauxOccupation < 0) row.tauxOccupation = 0;\n  \n  // Normalisation montants (retirer symboles devises)\n  for (const field of ['loyerAnnuel', 'budget']) {\n    if (typeof row[field] === 'string') {\n      row[field] = parseFloat(row[field].replace(/[^0-9.]/g, ''));\n    }\n  }\n  \n  // Validation\n  const validationErrors = [];\n  if (!row.nom) validationErrors.push('nom manquant');\n  if (!row.surface || isNaN(row.surface)) validationErrors.push('surface invalide');\n  if (row.tauxOccupation === undefined) validationErrors.push('taux occupation manquant');\n  if (!row.loyerAnnuel || isNaN(row.loyerAnnuel)) validationErrors.push('loyer invalide');\n  \n  if (validationErrors.length > 0) {\n    errors.push({ original: d, errors: validationErrors });\n  } else {\n    row.normalizedAt = new Date().toISOString();\n    row.source = 'upload-csv';\n    results.push(row);\n  }\n}\n\nreturn [\n  { json: { valid: results, errors, stats: { total: items.length, valid: results.length, rejected: errors.length } } }\n];"
+      },
+      "id": "normalize",
+      "name": "Normalisation & Validation",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [440, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "has-errors",
+              "leftValue": "={{ $json.stats.rejected }}",
+              "rightValue": 0,
+              "operator": {
+                "type": "number",
+                "operation": "gt"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "check-errors",
+      "name": "Erreurs detectees ?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [660, 300]
+    },
+    {
+      "parameters": {
+        "fromEmail": "data@taker-intelligence.com",
+        "toEmail": "={{$env.DATA_TEAM_EMAIL}}",
+        "subject": "=TAKER — Erreurs de donnees detectees ({{ $json.stats.rejected }} lignes rejetees)",
+        "text": "={{ $json.stats.rejected }} lignes rejetees sur {{ $json.stats.total }} lors de l'import.\n\nDetails des erreurs :\n{{ JSON.stringify($json.errors, null, 2) }}"
+      },
+      "id": "notify-errors",
+      "name": "Notification erreurs",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [880, 200]
+    },
+    {
+      "parameters": {
+        "url": "={{$env.API_BASE_URL}}/api/portfolio/upsert",
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "actifs",
+              "value": "={{ JSON.stringify($json.valid) }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "inject-db",
+      "name": "Injection en base",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [880, 400]
+    },
+    {
+      "parameters": {
+        "jsCode": "const stats = $input.all()[0].json.stats || $input.all()[0].json;\nconst logEntry = {\n  action: 'data-import',\n  details: { totalRows: stats.total || 0, validRows: stats.valid || 0, rejectedRows: stats.rejected || 0 },\n  source: 'webhook-upload',\n  status: 'completed'\n};\n\nreturn [{ json: logEntry }];"
+      },
+      "id": "audit-log",
+      "name": "Log d'audit",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1100, 400]
+    },
+    {
+      "parameters": {
+        "url": "={{$env.API_BASE_URL}}/api/alerts/audit",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json) }}",
+        "options": {}
+      },
+      "id": "persist-audit",
+      "name": "Persister audit en base",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1320, 400]
+    }
+  ],
+  "connections": {
+    "Reception donnees (Webhook)": {
+      "main": [
+        [{ "node": "Normalisation & Validation", "type": "main", "index": 0 }]
+      ]
+    },
+    "Normalisation & Validation": {
+      "main": [
+        [{ "node": "Erreurs detectees ?", "type": "main", "index": 0 }]
+      ]
+    },
+    "Erreurs detectees ?": {
+      "main": [
+        [
+          { "node": "Notification erreurs", "type": "main", "index": 0 },
+          { "node": "Injection en base", "type": "main", "index": 0 }
+        ],
+        [
+          { "node": "Injection en base", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Injection en base": {
+      "main": [
+        [{ "node": "Log d'audit", "type": "main", "index": 0 }]
+      ]
+    },
+    "Log d'audit": {
+      "main": [
+        [{ "node": "Persister audit en base", "type": "main", "index": 0 }]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}
